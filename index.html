@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>カスタムデジカメアプリ</title>
+    <style>
+        /* 全体リセット */
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        /* アプリ全体のコンテナ（縦・横画面で方向を切り替え） */
+        .app-container {
+            display: flex;
+            width: 100%;
+            height: 100%;
+            position: relative;
+        }
+
+        /* --- 画面方向別のレイアウト定義 --- */
+        
+        /* 1. 縦画面（デフォルト） */
+        @media (orientation: portrait) {
+            .app-container {
+                flex-direction: column;
+            }
+            .camera-view-wrapper {
+                flex: 1;
+                width: 100%;
+            }
+            .control-panel {
+                width: 100%;
+                height: 220px;
+                flex-direction: row;
+                justify-content: space-around;
+                align-items: center;
+                padding: 10px 20px;
+                border-top: 2px solid #333;
+            }
+            .zoom-dial-container {
+                margin-bottom: 0;
+            }
+        }
+
+        /* 2. 横画面（iPhone横持ち対応） */
+        @media (orientation: landscape) {
+            .app-container {
+                flex-direction: row;
+            }
+            .camera-view-wrapper {
+                flex: 1;
+                height: 100%;
+            }
+            .control-panel {
+                width: 240px;
+                height: 100%;
+                flex-direction: column;
+                justify-content: space-around;
+                align-items: center;
+                padding: 20px 10px;
+                border-left: 2px solid #333;
+                border-top: none;
+            }
+            .zoom-dial-container {
+                margin-top: 10px;
+            }
+        }
+
+        /* カメラプレビューエリア */
+        .camera-view-wrapper {
+            position: relative;
+            background-color: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+        }
+
+        #camera-stream {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            position: absolute;
+        }
+
+        /* トリミング・撮影確認用キャンバス（映像に完全に重ねる） */
+        #interactive-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            cursor: crosshair;
+        }
+
+        /* コントロールパネル（デジカメの右側/下部メカニカル感を演出） */
+        .control-panel {
+            background: linear-gradient(145deg, #2a2a2a, #151515);
+            display: flex;
+            box-shadow: inset 0 1px 3px rgba(255,255,255,0.1);
+            z-index: 20;
+        }
+
+        /* 汎用メカニカルボタン */
+        .btn {
+            background: linear-gradient(135deg, #444, #222);
+            border: 1px solid #555;
+            color: #fff;
+            padding: 12px 18px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.1);
+            transition: transform 0.05s, background 0.1s;
+        }
+        .btn:active {
+            transform: scale(0.95);
+            background: linear-gradient(135deg, #222, #111);
+        }
+
+        /* 特大シャッターボタン */
+        .shutter-btn {
+            width: 76px;
+            height: 76px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #e63946, #b71c1c);
+            border: 4px solid #fff;
+            box-shadow: 0 6px 12px rgba(0,0,0,0.5), inset 0 2px 4px rgba(255,255,255,0.4);
+            cursor: pointer;
+            transition: transform 0.05s;
+        }
+        .shutter-btn:active {
+            transform: scale(0.92);
+            background: linear-gradient(135deg, #b71c1c, #7f0000);
+        }
+
+        /* デジカメ風回転ズームダイヤル */
+        .zoom-dial-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+        }
+        .zoom-label {
+            color: #aaa;
+            font-size: 11px;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .zoom-dial {
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            background: radial-gradient(circle, #3a3a3a 0%, #1f1f1f 70%, #111 100%);
+            border: 3px solid #555;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.4), inset 0 2px 2px rgba(255,255,255,0.2);
+            position: relative;
+            cursor: grab;
+            touch-action: none; /* 独自の回転タッチを優先 */
+        }
+        .zoom-dial:active {
+            cursor: grabbing;
+        }
+        /* ダイヤルの目盛り（回転が視覚的にわかる線） */
+        .zoom-dial::before {
+            content: '';
+            position: absolute;
+            top: 6px;
+            left: 50%;
+            width: 4px;
+            height: 12px;
+            background-color: #e63946;
+            border-radius: 2px;
+            transform: translateX(-50%);
+        }
+        /* ダイヤルの外周ギザギザ表現 */
+        .zoom-dial::after {
+            content: '';
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            border-radius: 50%;
+            border: 2px dashed rgba(255,255,255,0.05);
+        }
+
+        /* 非表示用フラグ */
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="app-container">
+        <div class="camera-view-wrapper" id="view-wrapper">
+            <video id="camera-stream" autoplay playsinline></video>
+            <canvas id="interactive-canvas"></canvas>
+        </div>
+
+        <div class="control-panel">
+            <button class="btn" id="flip-btn">CAMERA</button>
+            
+            <button class="shutter-btn" id="shutter-btn"></button>
+
+            <div class="zoom-dial-container">
+                <span class="zoom-label">ZOOM</span>
+                <div class="zoom-dial" id="zoom-dial"></div>
+            </div>
+            
+            <button class="btn hidden" id="save-btn">SAVE</button>
+            <button class="btn hidden" id="retake-btn">RETAKE</button>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('camera-stream');
+        const canvas = document.getElementById('interactive-canvas');
+        const ctx = canvas.getContext('2d');
+        const viewWrapper = document.getElementById('view-wrapper');
+
+        const flipBtn = document.getElementById('flip-btn');
+        const shutterBtn = document.getElementById('shutter-btn');
+        const zoomDial = document.getElementById('zoom-dial');
+        const saveBtn = document.getElementById('save-btn');
+        const retakeBtn = document.getElementById('retake-btn');
+
+        // カメラ状態
+        let stream = null;
+        let currentFacingMode = 'environment';
+        let isCaptured = false;
+        let capturedImage = new Image();
+
+        // ズームパラメータ (1x 〜 4x)
+        let zoomScale = 1.0;
+        const minZoom = 1.0;
+        const maxZoom = 4.0;
+        let dialRotation = 0; // ダイヤルの現在のビジュアル回転角度（度）
+
+        // トリミング範囲（画像の実際のピクセル座標系ではなく、描画領域に対する0〜1の割合で管理）
+        // 初期値は写真全体（4頂点の真上）
+        let cropRect = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+        
+        // 実際の映像・画像がキャンバス内で描画されている「本当の境界」（巨大な黒フチを排除した領域）
+        let renderBounds = { left: 0, top: 0, width: 0, height: 0 };
+        
+        // ドラッグ操作用
+        let isDragging = false;
+        let dragHandle = null; // 'tl', 'tr', 'bl', 'br', 'move'
+        let startX, startY;
+        const handleRadius = 14; // 操作点の判定・描画サイズ（スマホ用に大きめ）
+
+        // --- カメラ初期化 ---
+        async function initCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: currentFacingMode, width: { ideal: 1920 }, height: { ideal: 1080 } },
+                    audio: false
+                });
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    resizeCanvas();
+                    requestAnimationFrame(drawLoop);
+                };
+            } catch (err) {
+                console.error("カメラの起動に失敗しました: ", err);
+                alert("カメラへのアクセスを許可してください。");
+            }
+        }
+
+        // 画面リサイズ・回転時のキャンバスサイズ追従
+        function resizeCanvas() {
+            canvas.width = viewWrapper.clientWidth;
+            canvas.height = viewWrapper.clientHeight;
+            calculateRenderBounds();
+        }
+        window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('orientationchange', () => {
+            setTimeout(resizeCanvas, 300); // 回転完了を少し待って再計算
+        });
+
+        // 黒フチを排除した「実際の表示領域」の計算
+        function calculateRenderBounds() {
+            let videoW = video.videoWidth || 640;
+            let videoH = video.videoHeight || 480;
+            
+            let canvasW = canvas.width;
+            let canvasH = canvas.height;
+
+            let scale = Math.min(canvasW / videoW, canvasH / videoH);
+            
+            renderBounds.width = videoW * scale;
+            renderBounds.height = videoH * scale;
+            renderBounds.left = (canvasW - renderBounds.width) / 2;
+            renderBounds.top = (canvasH - renderBounds.height) / 2;
+        }
+
+        // --- 描画ループ ---
+        function drawLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. 実際の画像表示領域のみを対象に描画
+            if (renderBounds.width > 0 && renderBounds.height > 0) {
+                
+                ctx.save();
+                // 描画を実際の写真領域にクリッピング（はみ出し防止）
+                ctx.beginPath();
+                ctx.rect(renderBounds.left, renderBounds.top, renderBounds.width, renderBounds.height);
+                ctx.clip();
+
+                if (isCaptured) {
+                    // 撮影済みの静止画を描画
+                    ctx.drawImage(capturedImage, renderBounds.left, renderBounds.top, renderBounds.width, renderBounds.height);
+                } else {
+                    // ライブ映像にズーム（デジタルズーム風切り出し）を適用して描画
+                    let sw = video.videoWidth / zoomScale;
+                    let sh = video.videoHeight / zoomScale;
+                    let sx = (video.videoWidth - sw) / 2;
+                    let sy = (video.videoHeight - sh) / 2;
+                    
+                    ctx.drawImage(video, sx, sy, sw, sh, renderBounds.left, renderBounds.top, renderBounds.width, renderBounds.height);
+                }
+                ctx.restore();
+
+                // 2. トリミング枠の描画（撮影後のみ表示）
+                if (isCaptured) {
+                    drawCropOverlay();
+                }
+            }
+
+            requestAnimationFrame(drawLoop);
+        }
+
+        // トリミング枠と4頂点の操作点の描画
+        function drawCropOverlay() {
+            // 画面上のピクセル座標に変換（写真の表示領域ベース）
+            let cx = renderBounds.left + cropRect.x * renderBounds.width;
+            let cy = renderBounds.top + cropRect.y * renderBounds.height;
+            let cw = cropRect.w * renderBounds.width;
+            let ch = cropRect.h * renderBounds.height;
+
+            // 暗いマスク（トリミング外側）
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            // 上
+            ctx.fillRect(renderBounds.left, renderBounds.top, renderBounds.width, cy - renderBounds.top);
+            // 下
+            ctx.fillRect(renderBounds.left, cy + ch, renderBounds.width, (renderBounds.top + renderBounds.height) - (cy + ch));
+            // 左
+            ctx.fillRect(renderBounds.left, cy, cx - renderBounds.left, ch);
+            // 右
+            ctx.fillRect(cx + cw, cy, (renderBounds.left + renderBounds.width) - (cx + cw), ch);
+
+            // トリミングメイン枠線
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(cx, cy, cw, ch);
+
+            // 4頂点の操作用の丸（写真の境界線/頂点上にジャスト配置）
+            const points = {
+                tl: { x: cx, y: cy },
+                tr: { x: cx + cw, y: cy },
+                bl: { x: cx, y: cy + ch },
+                br: { x: cx + cw, y: cy + ch }
+            };
+
+            ctx.fillStyle = '#e63946';
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 3;
+
+            for (let key in points) {
+                ctx.beginPath();
+                ctx.arc(points[key].x, points[key].y, handleRadius - 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+            }
+        }
+
+        // --- ダイヤルズームコントロール (回転制御) ---
+        let dialStartAngle = 0;
+
+        function getTouchAngle(e) {
+            const rect = zoomDial.getBoundingClientRect();
+            const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            const touch = e.touches ? e.touches[0] : e;
+            return Math.atan2(touch.clientY - center.y, touch.clientX - center.x);
+        }
+
+        function handleDialStart(e) {
+            e.preventDefault();
+            if (isCaptured) return; // 撮影後はズーム不可
+            dialStartAngle = getTouchAngle(e);
+            window.addEventListener('mousemove', handleDialMove);
+            window.addEventListener('mouseup', handleDialEnd);
+            window.addEventListener('touchmove', handleDialMove, { passive: false });
+            window.addEventListener('touchend', handleDialEnd);
+        }
+
+        function handleDialMove(e) {
+            if (isCaptured) return;
+            const currentAngle = getTouchAngle(e);
+            let angleDiff = (currentAngle - dialStartAngle) * (180 / Math.PI);
+
+            // 角度急変（境界線またぎ）の補正
+            if (angleDiff > 180) angleDiff -= 360;
+            if (angleDiff < -180) angleDiff += 360;
+
+            // 回転量に応じてズーム倍率を変更
+            zoomScale += angleDiff * 0.01;
+            zoomScale = Math.max(minZoom, Math.min(maxZoom, zoomScale));
+
+            // ダイヤルのビジュアル表現を連動回転
+            dialRotation += angleDiff;
+            zoomDial.style.transform = `rotate(${dialRotation}deg)`;
+
+            dialStartAngle = currentAngle;
+        }
+
+        function handleDialEnd() {
+            window.removeEventListener('mousemove', handleDialMove);
+            window.removeEventListener('mouseup', handleDialEnd);
+            window.removeEventListener('touchmove', handleDialMove);
+            window.removeEventListener('touchend', handleDialEnd);
+        }
+
+        zoomDial.addEventListener('mousedown', handleDialStart);
+        zoomDial.addEventListener('touchstart', handleDialStart, { passive: false });
+
+
+        // --- タッチ・マウス操作（トリミング枠の移動・変形） ---
+        function getCanvasPoint(e) {
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches ? e.touches[0] : e;
+            return {
+                x: touch.clientX - rect.left,
+                y: touch.clientY - rect.top
+            };
+        }
+
+        function handleStart(e) {
+            if (!isCaptured) return;
+            const pt = getCanvasPoint(e);
+            
+            let cx = renderBounds.left + cropRect.x * renderBounds.width;
+            let cy = renderBounds.top + cropRect.y * renderBounds.height;
+            let cw = cropRect.w * renderBounds.width;
+            let ch = cropRect.h * renderBounds.height;
+
+            const points = {
+                tl: { x: cx, y: cy },
+                tr: { x: cx + cw, y: cy },
+                bl: { x: cx, y: cy + ch },
+                br: { x: cx + cw, y: cy + ch }
+            };
+
+            // 4頂点の判定
+            for (let key in points) {
+                let dist = Math.hypot(pt.x - points[key].x, pt.y - points[key].y);
+                if (dist < handleRadius + 10) { 
+                    isDragging = true;
+                    dragHandle = key;
+                    startX = pt.x;
+                    startY = pt.y;
+                    return;
+                }
+            }
+
+            // 枠内移動の判定
+            if (pt.x >= cx && pt.x <= cx + cw && pt.y >= cy && pt.y <= cy + ch) {
+                isDragging = true;
+                dragHandle = 'move';
+                startX = pt.x;
+                startY = pt.y;
+            }
+        }
+
+        function handleMove(e) {
+            if (!isDragging || !isCaptured) return;
+            const pt = getCanvasPoint(e);
+            
+            // 実際の写真領域に対するピクセル移動量に変換
+            let dx = (pt.x - startX) / renderBounds.width;
+            let dy = (pt.y - startY) / renderBounds.height;
+
+            let x = cropRect.x;
+            let y = cropRect.y;
+            let w = cropRect.w;
+            let h = cropRect.h;
+
+            const minSize = 0.1; // 最小縮小サイズ比率
+
+            if (dragHandle === 'move') {
+                x += dx;
+                y += dy;
+                // 写真の表示域外に出ないように制限
+                if (x < 0) x = 0;
+                if (y < 0) y = 0;
+                if (x + w > 1) x = 1 - w;
+                if (y + h > 1) y = 1 - h;
+            } else {
+                // 各頂点の個別ドラッグ
+                if (dragHandle.includes('t')) { // Top変更
+                    if (h - dy >= minSize && y + dy >= 0) { y += dy; h -= dy; }
+                }
+                if (dragHandle.includes('b')) { // Bottom変更
+                    if (h + dy >= minSize && y + h + dy <= 1) { h += dy; }
+                }
+                if (dragHandle.includes('l')) { // Left変更
+                    if (w - dx >= minSize && x + dx >= 0) { x += dx; w -= dx; }
+                }
+                if (dragHandle.includes('r')) { // Right変更
+                    if (w + dx >= minSize && x + w + dx <= 1) { w += dx; }
+                }
+            }
+
+            cropRect = { x, y, w, h };
+            startX = pt.x;
+            startY = pt.y;
+        }
+
+        function handleEnd() {
+            isDragging = false;
+            dragHandle = null;
+        }
+
+        canvas.addEventListener('mousedown', handleStart);
+        window.addEventListener('mousemove', handleMove);
+        window.addEventListener('mouseup', handleEnd);
+
+        canvas.addEventListener('touchstart', handleStart, { passive: false });
+        window.addEventListener('touchmove', handleMove, { passive: false });
+        window.addEventListener('touchend', handleEnd);
+
+
+        // --- シャッター・保存・カメラ変更の処理 ---
+
+        // 1. 撮影（シャッター）
+        shutterBtn.addEventListener('click', () => {
+            if (isCaptured) return;
+
+            // 一時的なキャンバスを生成して現在の表示状態の静止画を正確に切り出し
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = video.videoWidth;
+            tempCanvas.height = video.videoHeight;
+            const tempCtx = tempCanvas.getContext('2d');
+
+            // ズーム倍率に応じた切り出し領域
+            let sw = video.videoWidth / zoomScale;
+            let sh = video.videoHeight / zoomScale;
+            let sx = (video.videoWidth - sw) / 2;
+            let sy = (video.videoHeight - sh) / 2;
+
+            tempCtx.drawImage(video, sx, sy, sw, sh, 0, 0, tempCanvas.width, tempCanvas.height);
+
+            capturedImage.src = tempCanvas.toDataURL('image/png');
+            capturedImage.onload = () => {
+                isCaptured = true;
+                // 初期トリミング枠は写真の上下左右10%内側（4頂点付近）
+                cropRect = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+                toggleUI(true);
+            };
+        });
+
+        // 2. トリミングして保存
+        saveBtn.addEventListener('click', () => {
+            if (!isCaptured) return;
+
+            const saveCanvas = document.createElement('canvas');
+            // トリミング矩形(割合)から実際の画像のピクセルサイズを決定
+            saveCanvas.width = capturedImage.width * cropRect.w;
+            saveCanvas.height = capturedImage.height * cropRect.h;
+            
+            const saveCtx = saveCanvas.getContext('2d');
+
+            let sx = capturedImage.width * cropRect.x;
+            let sy = capturedImage.height * cropRect.y;
+            let sw = capturedImage.width * cropRect.w;
+            let sh = capturedImage.height * cropRect.h;
+
+            // 選択された純粋な四角形領域のみを抽出
+            saveCtx.drawImage(capturedImage, sx, sy, sw, sh, 0, 0, saveCanvas.width, saveCanvas.height);
+
+            // 画像保存（ダウンロードリンク擬似キック）
+            const link = document.createElement('a');
+            link.download = `digicam_crop_${Date.now()}.png`;
+            link.href = saveCanvas.toDataURL();
+            link.click();
+            
+            // 撮影モードへ自動復帰
+            retakeCamera();
+        });
+
+        // 3. 取り直し
+        retakeBtn.addEventListener('click', retakeCamera);
+
+        function retakeCamera() {
+            isCaptured = false;
+            toggleUI(false);
+        }
+
+        // 4. 前後カメラ切り替え
+        flipBtn.addEventListener('click', () => {
+            if (isCaptured) return;
+            currentFacingMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+            initCamera();
+        });
+
+        // 状態に応じたUIの表示・非表示切り替え
+        function toggleUI(captured) {
+            if (captured) {
+                shutterBtn.classList.add('hidden');
+                flipBtn.classList.add('hidden');
+                zoomDial.parentElement.classList.add('hidden'); // ズームダイヤル一式を隠す
+                saveBtn.classList.remove('hidden');
+                retakeBtn.classList.remove('hidden');
+            } else {
+                shutterBtn.classList.remove('hidden');
+                flipBtn.classList.remove('hidden');
+                zoomDial.parentElement.classList.remove('hidden');
+                saveBtn.classList.add('hidden');
+                retakeBtn.classList.add('hidden');
+            }
+        }
+
+        // 起動
+        initCamera();
+    </script>
+</body>
+</html>
